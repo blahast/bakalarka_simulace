@@ -70,117 +70,152 @@ T getOr(bolt::Option<T> opt, T alt) {
     return opt.get();
 }
 
+namespace {
+
+// Strictly parse a required parameter from a YAML node
+template<typename T>
+T requireParam(const YAML::Node& node, const std::string& key, const std::string& section_path) {
+    if (!node || !node.IsMap() || !node[key].IsDefined() || node[key].IsNull()) {
+        throw std::runtime_error("Missing required parameter '" + section_path + "." + key + "' in configuration.");
+    }
+    try {
+        return node[key].as<T>();
+    } catch (const YAML::Exception& e) {
+        throw std::runtime_error("Invalid data type for parameter '" + section_path + "." + key + "': " + e.what());
+    }
+}
+
+// Retrieve a required subsection from a parent YAML node
+YAML::Node requireSection(const YAML::Node& parent, const std::string& key, const std::string& parent_path = "root") {
+    std::string full_path = (parent_path == "root") ? key : (parent_path + "." + key);
+    if (!parent || !parent.IsMap() || !parent[key].IsDefined() || parent[key].IsNull()) {
+        throw std::runtime_error("Missing required section '" + full_path + "' in configuration.");
+    }
+    return parent[key];
+}
+
+} // namespace
+
 /* static */
 bolt::Option<TwistGait_Positional> TwistGait_Positional::make(const YAML::Node& yml_data)
 {
     try {
-        if(!yml_data.IsDefined()) return bolt::None;
-
-        auto leg_tmpl_yml = yml_data["leg_tmpl"];
-        if(!leg_tmpl_yml.IsDefined()) return bolt::None;
-        if(
-            leg_tmpl_yml["names"].size() + 1 != leg_tmpl_yml["transforms"].size()
-            || leg_tmpl_yml["names"].size() != leg_tmpl_yml["nominal"].size())
-        {
+        if (!yml_data.IsDefined() || !yml_data.IsMap()) {
+            std::cerr << "[TwistGait_Positional::make] Config error: Root YAML node is undefined or not a map." << std::endl;
             return bolt::None;
         }
 
         // Leg template
-        auto leg_model = KinematicChainFromYML(leg_tmpl_yml["transforms"]).get();
+        auto leg_tmpl_yml   = requireSection(yml_data, "leg_tmpl");
+        auto names_yml      = requireSection(leg_tmpl_yml, "names", "leg_tmpl");
+        auto transforms_yml = requireSection(leg_tmpl_yml, "transforms", "leg_tmpl");
+        auto nominal_yml    = requireSection(leg_tmpl_yml, "nominal", "leg_tmpl");
 
-        // Leg ws
-        if(!leg_tmpl_yml["ws_radius"].IsDefined()) return bolt::None;
-        double wsr = leg_tmpl_yml["ws_radius"].as<double>();
+        if (!names_yml.IsSequence() || !transforms_yml.IsSequence() || !nominal_yml.IsSequence() ||
+            names_yml.size() + 1 != transforms_yml.size() || names_yml.size() != nominal_yml.size()) {
+            throw std::runtime_error("Inconsistent dimensions of 'names', 'transforms', and 'nominal' in 'leg_tmpl'.");
+        }
 
-        // Nominal angles (rad)
-        bolt::Vec<> nominal_leg_q = M_PI/180 * VectorFromYAML(leg_tmpl_yml["nominal"]).get();
+        auto leg_model_opt = KinematicChainFromYML(transforms_yml);
+        if (leg_model_opt.is_none()) {
+            throw std::runtime_error("Failed to build kinematic chain from 'leg_tmpl.transforms'.");
+        }
+        auto leg_model = leg_model_opt.get();
 
-        double t_stance = yml_data["gait"]["stance"].as<double>();
-        double t_swing = yml_data["gait"]["swing"].as<double>();
-        double step_h = yml_data["gait"]["step_height"].as<double>();
+        auto nominal_opt = VectorFromYAML(nominal_yml);
+        if (nominal_opt.is_none()) {
+            throw std::runtime_error("Failed to parse vector 'leg_tmpl.nominal'.");
+        }
+        bolt::Vec<> nominal_leg_q = (M_PI / 180.0) * nominal_opt.get();
 
-        // Legs
-        std::vector<bolt::Unaligned_t<bolt::SE3<>>> leg_Tb;
-        std::vector<std::string> leg_names;
-        std::vector<double> leg_gait_offset;
-        auto legs_yml = yml_data["legs"];
-
-        if(!legs_yml.IsSequence()) return bolt::None;
-
-        // Parse leg base transforms, names, and gait offsets
-        for(auto leg : legs_yml) {
-            bolt::SE3<> leg_base_T = TranformFromXYZRPY(leg["base"]).get();
-            leg_Tb.emplace_back(leg_base_T);
-            leg_names.emplace_back(std::string(leg["name"].as<std::string>()));
-            leg_gait_offset.push_back(leg["offset"].as<double>());
+        double wsr       = requireParam<double>(leg_tmpl_yml, "ws_radius", "leg_tmpl");
+        double leg_z_min = requireParam<double>(leg_tmpl_yml, "leg_z_min", "leg_tmpl");
+        double leg_z_max = requireParam<double>(leg_tmpl_yml, "leg_z_max", "leg_tmpl");
+        if (leg_z_min >= leg_z_max) {
+            throw std::runtime_error("'leg_tmpl.leg_z_min' must be strictly less than 'leg_tmpl.leg_z_max'.");
         }
 
         // Joint names
         std::vector<std::string> leg_joint_names;
-        for(auto jn : leg_tmpl_yml["names"]) {
+        for (const auto& jn : names_yml) {
             leg_joint_names.push_back(jn.as<std::string>());
         }
 
-        // Parse admittance parameters
+        // Gait parameters
+        auto gait_yml   = requireSection(yml_data, "gait");
+        double t_stance = requireParam<double>(gait_yml, "stance", "gait");
+        double t_swing  = requireParam<double>(gait_yml, "swing", "gait");
+        double step_h   = requireParam<double>(gait_yml, "step_height", "gait");
+
+        // Legs
+        auto legs_yml = requireSection(yml_data, "legs");
+        if (!legs_yml.IsSequence() || legs_yml.size() == 0) {
+            throw std::runtime_error("Section 'legs' must be a non-empty sequence.");
+        }
+
+        std::vector<bolt::Unaligned_t<bolt::SE3<>>> leg_Tb;
+        std::vector<std::string> leg_names;
+        std::vector<double> leg_gait_offset;
+
+        // Parse leg base transforms, names, and gait offsets
+        for (size_t idx = 0; idx < legs_yml.size(); ++idx) {
+            std::string path = "legs[" + std::to_string(idx) + "]";
+            const auto& leg = legs_yml[idx];
+
+            auto base_yml = requireSection(leg, "base", path);
+            auto base_T_opt = TranformFromXYZRPY(base_yml);
+            if (base_T_opt.is_none()) {
+                throw std::runtime_error("Invalid transform in '" + path + ".base'.");
+            }
+            leg_Tb.emplace_back(base_T_opt.get());
+            leg_names.push_back(requireParam<std::string>(leg, "name", path));
+            leg_gait_offset.push_back(requireParam<double>(leg, "offset", path));
+        }
+
+        // Admittance and subsections
+        auto adm_yml                            = requireSection(yml_data, "admittance");
+        auto stance_yml                         = requireSection(adm_yml, "stance", "admittance");
+        auto swing_yml                          = requireSection(adm_yml, "swing", "admittance");
+        auto weight_yml                         = requireSection(adm_yml, "weight_compensation", "admittance");
+        auto com_yml                            = requireSection(adm_yml, "com_compensation", "admittance");
+        auto tilt_yml                           = requireSection(adm_yml, "tilt_control", "admittance");
 
         // General admittance
-        bool adm_enable = false;
+        bool   adm_enable                       = requireParam<bool>(adm_yml, "enable", "admittance");
+        double adm_force_touchdown_threshold    = requireParam<double>(adm_yml, "force_touchdown_threshold", "admittance");
+        double force_ema                        = requireParam<double>(adm_yml, "force_ema", "admittance");
 
-        double stance_adm_stiffness = 300.0;
-        double stance_damping_ratio = 1.0;
-        double stance_adm_mass = 3.0;
-        double stance_adm_damping = 0.0;
+        // Stance admittance
+        double stance_adm_stiffness             = requireParam<double>(stance_yml, "virtual_stiffness", "admittance.stance");
+        double stance_damping_ratio             = requireParam<double>(stance_yml, "virtual_damping_ratio", "admittance.stance");
+        double stance_adm_mass                  = requireParam<double>(stance_yml, "virtual_mass", "admittance.stance");
+        double stance_adm_damping               = stance_damping_ratio * 2.0 * std::sqrt(stance_adm_stiffness * stance_adm_mass);
 
-        double swing_adm_stiffness = 300.0;
-        double swing_damping_ratio = 1.0;
-        double swing_adm_mass = 3.0;
-        double swing_adm_damping = 0.0;
-
-        // Measured force low pass
-        double force_ema = 1.0;
+        // Swing admittance
+        double swing_adm_stiffness              = requireParam<double>(swing_yml, "virtual_stiffness", "admittance.swing");
+        double swing_damping_ratio              = requireParam<double>(swing_yml, "virtual_damping_ratio", "admittance.swing");
+        double swing_adm_mass                   = requireParam<double>(swing_yml, "virtual_mass", "admittance.swing");
+        double swing_adm_damping                = swing_damping_ratio * 2.0 * std::sqrt(swing_adm_stiffness * swing_adm_mass);
 
         // Weight compensation
-        bool adm_robot_weight_compensation = false;
-        double adm_robot_mass = 0.0;
-        double expected_force_multiplier = 1.0;
-        double alpha = 1e-4;
-        double beta = 1.0;
-        double weight_ramp_time = 0.0;
+        bool   adm_robot_weight_compensation    = requireParam<bool>(weight_yml, "enable", "admittance.weight_compensation");
+        double adm_robot_mass                   = requireParam<double>(weight_yml, "robot_mass", "admittance.weight_compensation");
+        double expected_force_multiplier        = requireParam<double>(weight_yml, "expected_force_multiplier", "admittance.weight_compensation");
+        double alpha                            = requireParam<double>(weight_yml, "alpha", "admittance.weight_compensation");
+        double beta                             = requireParam<double>(weight_yml, "beta", "admittance.weight_compensation");
+        double weight_ramp_time_contact         = requireParam<double>(weight_yml, "ramp_time_contact", "admittance.weight_compensation");
+        double weight_ramp_time_no_contact      = requireParam<double>(weight_yml, "ramp_time_no_contact", "admittance.weight_compensation");
 
-        // Ground search
-        double adm_force_touchdown_threshold = 0.0;
+        // CoM compensation
+        bool        CoM_compensation            = requireParam<bool>(com_yml, "enable", "admittance.com_compensation");
+        std::string robot_xml                   = requireParam<std::string>(com_yml, "robot_xml", "admittance.com_compensation");
 
-        // Pinocchio model
-        std::string robot_xml = "";
-
-        auto admittance_yml = yml_data["admittance"];
-        if(admittance_yml.IsDefined()) {
-
-            adm_enable = admittance_yml["enable"].IsDefined() ? admittance_yml["enable"].as<bool>() : adm_enable;
-
-            stance_adm_stiffness =  admittance_yml["stance_virtual_stiffness"].IsDefined() ? admittance_yml["stance_virtual_stiffness"].as<double>() : stance_adm_stiffness;
-            stance_damping_ratio = admittance_yml["stance_virtual_damping_ratio"].IsDefined() ? admittance_yml["stance_virtual_damping_ratio"].as<double>() : stance_damping_ratio;
-            stance_adm_mass = admittance_yml["stance_virtual_mass"].IsDefined() ? admittance_yml["stance_virtual_mass"].as<double>() : stance_adm_mass;
-            stance_adm_damping = stance_damping_ratio * 2.0 * std::sqrt(stance_adm_stiffness * stance_adm_mass);
-
-            swing_adm_stiffness =  admittance_yml["swing_virtual_stiffness"].IsDefined() ? admittance_yml["swing_virtual_stiffness"].as<double>() : swing_adm_stiffness;
-            swing_damping_ratio = admittance_yml["swing_virtual_damping_ratio"].IsDefined() ? admittance_yml["swing_virtual_damping_ratio"].as<double>() : swing_damping_ratio;
-            swing_adm_mass = admittance_yml["swing_virtual_mass"].IsDefined() ? admittance_yml["swing_virtual_mass"].as<double>() : swing_adm_mass;
-            swing_adm_damping = swing_damping_ratio * 2.0 * std::sqrt(swing_adm_stiffness * swing_adm_mass);
-
-            force_ema = admittance_yml["force_ema"].IsDefined() ? admittance_yml["force_ema"].as<double>() : force_ema;
-
-            adm_robot_weight_compensation = admittance_yml["robot_weight_compensation"].IsDefined() ? admittance_yml["robot_weight_compensation"].as<bool>() : adm_robot_weight_compensation;
-            adm_robot_mass = admittance_yml["robot_mass"].IsDefined() ? admittance_yml["robot_mass"].as<double>() : adm_robot_mass;
-            expected_force_multiplier = admittance_yml["expected_force_multiplier"].IsDefined() ? admittance_yml["expected_force_multiplier"].as<double>() : expected_force_multiplier;
-            alpha = admittance_yml["alpha"].IsDefined() ? admittance_yml["alpha"].as<double>() : alpha;
-            beta = admittance_yml["beta"].IsDefined() ? admittance_yml["beta"].as<double>() : beta;
-            weight_ramp_time = admittance_yml["weight_ramp_time"].IsDefined() ? admittance_yml["weight_ramp_time"].as<double>() : weight_ramp_time;
-
-            adm_force_touchdown_threshold = admittance_yml["force_touchdown_threshold"].IsDefined() ? admittance_yml["force_touchdown_threshold"].as<double>() : adm_force_touchdown_threshold;
-
-            robot_xml = admittance_yml["robot_xml"].IsDefined() ? admittance_yml["robot_xml"].as<std::string>() : robot_xml;
-        }
+        // Tilt control
+        bool   posture_stabilization            = requireParam<bool>(tilt_yml, "enable", "admittance.tilt_control");
+        double tilt_kp                          = requireParam<double>(tilt_yml, "kp", "admittance.tilt_control");
+        double tilt_ki                          = requireParam<double>(tilt_yml, "ki", "admittance.tilt_control");
+        double tilt_kd                          = requireParam<double>(tilt_yml, "kd", "admittance.tilt_control");
+        double tilt_max_torque                  = requireParam<double>(tilt_yml, "max_torque", "admittance.tilt_control");
 
         // Initialize Pinocchio model
         pinocchio::Model pin_model;
@@ -189,7 +224,11 @@ bolt::Option<TwistGait_Positional> TwistGait_Positional::make(const YAML::Node& 
         Eigen::VectorXd q_pin;
         bool pin_initialized = false;
 
-        if (!robot_xml.empty()) {
+        // Load Pinocchio model
+        if (adm_enable && adm_robot_weight_compensation && CoM_compensation) {
+            if (robot_xml.empty()) {
+                throw std::runtime_error("'admittance.com_compensation.robot_xml' is empty.");
+            }
             pinocchio::mjcf::buildModel(robot_xml, pin_model);
             pin_data = pinocchio::Data(pin_model);
             q_pin = pinocchio::neutral(pin_model);
@@ -202,8 +241,7 @@ bolt::Option<TwistGait_Positional> TwistGait_Positional::make(const YAML::Node& 
                         pinocchio::JointIndex jid = pin_model.getJointId(full_name);
                         q_to_pin_idx.push_back(pin_model.joints[jid].idx_q());
                     } else {
-                        q_to_pin_idx.push_back(-1);
-                        std::cerr << "Warning: Joint '" << full_name << "' not found in Pinocchio model." << std::endl;
+                        throw std::runtime_error("Joint '" + full_name + "' not found in Pinocchio model '" + robot_xml + "'.");
                     }
                 }
             }
@@ -215,44 +253,43 @@ bolt::Option<TwistGait_Positional> TwistGait_Positional::make(const YAML::Node& 
 
         // Compute nominal leg tip positions (robot base frame)
         std::vector<bolt::SE3<>> T0;
-        for(int i = 0; i < leg_Tb.size(); ++i) {
-            T0.emplace_back(
-                leg_Tb[i] * leg_model.FK(nominal_leg_q)
-            );
+        for (size_t i = 0; i < leg_Tb.size(); ++i) {
+            T0.emplace_back(leg_Tb[i] * leg_model.FK(nominal_leg_q));
         }
 
         // Create gait controller
-        TwistGait gait = bolt::expect(
-            TwistGait::make(
-                StrideCos(),
-                LiftSin(),
-
-                // GainSin(),
-                GainCos(),
-
-                C,
-                1.,
-                step_h,
-                wsr,
-                T0,
-                adm_enable
-            ), 
-            "Failed to init gait."
+        auto gait_res = TwistGait::make(
+            StrideCos(),
+            LiftSin(),
+            GainCos(),
+            C,
+            1.,
+            step_h,
+            wsr,
+            T0,
+            adm_enable
         );
 
-    return bolt::Some(TwistGait_Positional(
+        // Check if gait controller was successfully created
+        if (gait_res.is_err()) {
+            throw std::runtime_error("Failed to initialize internal TwistGait controller.");
+        }
+
+        return bolt::Some(TwistGait_Positional(
             leg_model,
             leg_names,
             leg_joint_names,
             leg_Tb,
             nominal_leg_q,
             wsr,
+            leg_z_min,
+            leg_z_max,
             step_h,
             t_stance,
             t_swing,
             EigenFromStd(leg_gait_offset).matrix(),
             C,
-            gait,
+            gait_res.get(),
             adm_enable,
             stance_adm_stiffness,
             stance_adm_damping,
@@ -261,21 +298,29 @@ bolt::Option<TwistGait_Positional> TwistGait_Positional::make(const YAML::Node& 
             swing_adm_damping,
             swing_adm_mass,
             force_ema,
+            adm_force_touchdown_threshold,
             adm_robot_weight_compensation,
             adm_robot_mass,
             expected_force_multiplier,
             alpha,
             beta,
-            weight_ramp_time,
-            adm_force_touchdown_threshold,
+            weight_ramp_time_contact,
+            weight_ramp_time_no_contact,
+            CoM_compensation,
+            posture_stabilization,
+            tilt_kp,
+            tilt_ki,
+            tilt_kd,
+            tilt_max_torque,
             pin_model,
             pin_data,
             q_to_pin_idx,
             q_pin,
             pin_initialized
         ));
-    } catch(YAML::Exception e) {
-        std::cerr << e.what() << std::endl;
+
+    } catch (const std::exception& e) {
+        std::cerr << "[TwistGait_Positional::make] Configuration error: " << e.what() << std::endl;
         return bolt::None;
     }
 }
@@ -296,7 +341,7 @@ void TwistGait_Positional::reset()
     _.expected_fz.assign(nLegs(), 0.0);
     
     // Initialize contact state vector
-    _.is_in_contact.assign(nLegs(), false);
+    _.touchdown_detected.assign(nLegs(), false);
 
     // Initialize QP solver
     _.qp.reset();
@@ -304,6 +349,10 @@ void TwistGait_Positional::reset()
     // Initialize force vectors
     _.f_max.assign(nLegs(), 0.0);
     _.f_qp.assign(nLegs(), 0.0);
+
+    // Initialize posture control integrated errors
+    _.roll_int = 0.0;
+    _.pitch_int = 0.0;
 }
 
 void TwistGait_Positional::printLegs() const
@@ -338,96 +387,136 @@ bolt::Vec<> TwistGait_Positional::nominal_q() const
 
 bolt::Vec<> TwistGait_Positional::next_q(
     bolt::VecCRef<6> V,
-    bolt::VecCRef<>  q,
-    bolt::VecCRef<>  tau,
-    double           t,
-    double           dt)
+    bolt::VecCRef<> q,
+    bolt::VecCRef<> tau,
+    bolt::VecCRef<3> base_rpy,
+    bolt::VecCRef<3> base_ang_vel,
+    double t,
+    double dt)
 {
     bolt::expect(bolt::Linear(V).z() == 0. && bolt::Angular(V).x() == 0. && bolt::Angular(V).y() == 0., "Command velocity should be planar.");
 
     // Robot weight
     const double F_g = _.adm_robot_mass * 9.81; 
-
-    std::vector<bolt::Vec<3>> measured_forces(nLegs());
-
-    // Measure forces and manage contact state for all legs
-    for(int i = 0; i < nLegs(); ++i) {
-        auto tau_i = tau.segment(i * _.leg_model.nDof(), _.leg_model.nDof());
-        
-        bolt::Vec<3> raw_force = compute_measured_force(i, tau_i, _.leg_Tb[i], q);
-        measured_forces[i] = raw_force;
-        
-        // Asymetrical low pass filter for measured forces
-        const double alpha_rise = _.force_ema;
-        const double alpha_fall = 1.0;
-        
-        if (raw_force.z() > _.tip_forces[i].z()) {
-            measured_forces[i].z() = alpha_rise * raw_force.z() + (1.0 - alpha_rise) * _.tip_forces[i].z();
-        } else {
-            measured_forces[i].z() = alpha_fall * raw_force.z() + (1.0 - alpha_fall) * _.tip_forces[i].z();
-        }
-        
-        _.tip_forces[i] = measured_forces[i];
-
-        if (_.gait.is_stance(i)) {
-            // First stance contact
-            if (!_.is_in_contact[i] && measured_forces[i].z() > _.adm_force_touchdown_threshold) {
-                _.is_in_contact[i] = true;
-            }
-        } else {
-            // Swing
-            auto phase_opt = _.gait.phase(i);
-
-            if (phase_opt.is_none() || phase_opt.get() <= 0.5) {
-                _.is_in_contact[i] = false;
-            } else if (!_.is_in_contact[i] && measured_forces[i].z() > _.adm_force_touchdown_threshold) {
-                _.is_in_contact[i] = true;
-            }
-
-            // if (!phase_opt.is_none() && phase_opt.get() < 0.5) {
-            //     // Decay admittance states when in swing
-            //     _.adm_pos_z[i] *= 0.95;
-            //     _.adm_vel_z[i] *= 0.95;
-            // }
-        }
-    }
-
     const double f_cap = 0.5 * F_g;
-    const double rate  = (_.weight_ramp_time > 0.0) ? f_cap / _.weight_ramp_time : 1e9;
 
-    for(int i = 0; i < nLegs(); ++i) {
-        const double target = (_.gait.is_stance(i) || _.is_in_contact[i]) ? f_cap : 0.0;
+    std::vector<bolt::Vec<3>> measured_forces(nLegs(), bolt::Vec<3>::Zero());
 
-        // Ramp f_max towards target
-        if (target < _.f_max[i]) {
-            _.f_max[i] = std::min(_.f_max[i], _.f_qp[i]);
-            _.f_max[i] = std::max(target, _.f_max[i] - rate * dt);
-        } else {
-            _.f_max[i] = std::min(target, _.f_max[i] + rate * dt);
-        }
-    }
+    if (_.adm_enable) {
+        // Measure forces and manage contact state for all legs
+        for(int i = 0; i < nLegs(); ++i) {
+            auto tau_i = tau.segment(i * _.leg_model.nDof(), _.leg_model.nDof());
+            
+            bolt::Vec<3> raw_force = compute_measured_force(i, tau_i, _.leg_Tb[i], q);
+            measured_forces[i] = raw_force;
+            
+            // Symetrical low pass filter for measured XY forces
+            const double alpha_xy = _.force_ema;
+            measured_forces[i].x() = alpha_xy * raw_force.x() + (1.0 - alpha_xy) * _.tip_forces[i].x();
+            measured_forces[i].y() = alpha_xy * raw_force.y() + (1.0 - alpha_xy) * _.tip_forces[i].y();
 
-    // Compute CoM in robot base frame using Pinocchio
-    Eigen::Vector3d com = Eigen::Vector3d::Zero();
-    if (_.pin_initialized) {
-        for (int i = 0; i < q.size(); ++i) {
-            if (_.q_to_pin_idx[i] >= 0) {
-                _.q_pin[_.q_to_pin_idx[i]] = q[i];
+            // Asymetrical low pass filter for measured Z forces
+            const double alpha_rise = _.force_ema;
+            const double alpha_fall = 1.0;
+            
+            if (raw_force.z() > _.tip_forces[i].z()) {
+                measured_forces[i].z() = alpha_rise * raw_force.z() + (1.0 - alpha_rise) * _.tip_forces[i].z();
+            } else {
+                measured_forces[i].z() = alpha_fall * raw_force.z() + (1.0 - alpha_fall) * _.tip_forces[i].z();
+            }
+            
+            _.tip_forces[i] = measured_forces[i];
+
+            if (_.gait.is_stance(i)) {
+                // First stance contact
+                if (!_.touchdown_detected[i] && measured_forces[i].z() > _.adm_force_touchdown_threshold) {
+                    _.touchdown_detected[i] = true;
+                }
+            } else {
+                // Swing
+                auto phase_opt = _.gait.phase(i);
+
+                if (phase_opt.is_none() || phase_opt.get() <= 0.5) {
+                    _.touchdown_detected[i] = false;
+                } else if (!_.touchdown_detected[i] && measured_forces[i].z() > _.adm_force_touchdown_threshold) {
+                    _.touchdown_detected[i] = true;
+                }
             }
         }
-        com = pinocchio::centerOfMass(_.pin_model, _.pin_data, _.q_pin);
-    }
 
-    // Weight distribution using QP solver
-    bool any_cap = std::any_of(_.f_max.begin(), _.f_max.end(), [](double f){ return f > 0.0; });
-    _.f_qp.assign(nLegs(), 0.0);
-    if (any_cap) {
-        _.f_qp = distribute_weight(_.f_max, F_g, com, q);
-    }
+        // Update force and admittance ramp
+        for(int i = 0; i < nLegs(); ++i) {
+            const double target = (_.gait.is_stance(i) || _.touchdown_detected[i]) ? f_cap : 0.0;
 
-    // Expected forces for based on stance and weight distribution
-    for(int i = 0; i < nLegs(); ++i) {
-        _.expected_fz[i] = _.expected_force_multiplier * _.f_qp[i];
+            // Select ramp time
+            const bool is_unloading = (target < _.f_max[i]);
+            const double ramp_time = (_.touchdown_detected[i] || is_unloading) ? _.weight_ramp_time_contact: _.weight_ramp_time_no_contact;
+            const double rate = (ramp_time > 0.0) ? f_cap / ramp_time : 1e9;
+
+            // Ramp f_max towards target
+            if (target < _.f_max[i]) {
+                if (_.adm_robot_weight_compensation) {
+                    _.f_max[i] = std::min(_.f_max[i], _.f_qp[i]);
+                }
+                _.f_max[i] = std::max(target, _.f_max[i] - rate * dt);
+            } else {
+                _.f_max[i] = std::min(target, _.f_max[i] + rate * dt);
+            }
+        }
+
+        if (_.adm_robot_weight_compensation) {
+            // Rotation from base frame to global frame
+            Eigen::Matrix3d R_hb = (Eigen::AngleAxisd(base_rpy.y(), Eigen::Vector3d::UnitY()) * Eigen::AngleAxisd(base_rpy.x(), Eigen::Vector3d::UnitX())).toRotationMatrix();
+
+            // Compute CoM in robot base frame using Pinocchio
+            Eigen::Vector3d com = Eigen::Vector3d::Zero();
+            if (_.CoM_compensation && _.pin_initialized) {
+                for (int i = 0; i < q.size(); ++i) {
+                    if (_.q_to_pin_idx[i] >= 0) {
+                        _.q_pin[_.q_to_pin_idx[i]] = q[i];
+                    }
+                }
+                com = pinocchio::centerOfMass(_.pin_model, _.pin_data, _.q_pin); // Compute CoM in world frame
+                com = _.pin_data.oMi[1].actInv(com); // Transform CoM to base frame
+            }
+
+            // Roll/pitch stabilization torque
+            double tau_roll = 0.0;
+            double tau_pitch = 0.0;
+            if (_.posture_stabilization) {
+                const double roll  = base_rpy.x();
+                const double pitch = base_rpy.y();
+                const double wx    = base_ang_vel.x();
+                const double wy    = base_ang_vel.y();
+
+                // Integrate roll and pitch with anti-windup
+                if (_.tilt_ki > 1e-6) {
+                    const double max_int = _.tilt_max_torque / _.tilt_ki;
+                    _.roll_int  = std::clamp(_.roll_int  + roll  * dt, -max_int, max_int);
+                    _.pitch_int = std::clamp(_.pitch_int + pitch * dt, -max_int, max_int);
+                }
+
+                // Compute roll and pitch torques with PID
+                tau_roll  = std::clamp(-(_.tilt_kp * roll  + _.tilt_ki * _.roll_int  + _.tilt_kd * wx), -_.tilt_max_torque, _.tilt_max_torque);
+                tau_pitch = std::clamp(-(_.tilt_kp * pitch + _.tilt_ki * _.pitch_int + _.tilt_kd * wy), -_.tilt_max_torque, _.tilt_max_torque);
+            }
+
+            // Weight distribution using QP solver
+            bool any_cap = std::any_of(_.f_max.begin(), _.f_max.end(), [](double f){ return f > 0.0; });
+            _.f_qp.assign(nLegs(), 0.0);
+            if (any_cap) {
+                _.f_qp = distribute_weight(_.f_max, F_g, com, R_hb, q, tau_roll, tau_pitch);
+            }
+
+            // Expected forces for based on stance and weight distribution
+            for(int i = 0; i < nLegs(); ++i) {
+                _.expected_fz[i] = _.expected_force_multiplier * R_hb(2, 2) * _.f_qp[i];
+            }
+        } else {
+            _.expected_fz.assign(nLegs(), 0.0);
+        }
+    } else {
+        _.touchdown_detected.assign(nLegs(), false);
     }
 
     // Split q into segments
@@ -436,22 +525,46 @@ bolt::Vec<> TwistGait_Positional::next_q(
         ql.emplace_back(_.q.segment(i * _.leg_model.nDof(), _.leg_model.nDof()));
     }
 
-    // Apply admittance control with compensated static force
+    // Apply posture control, admittance control, Z clamping
     int i = 0;
     for(auto[Tt, qli, Tb] : bolt::Zip(_.gait.T_tip(), ql, _.leg_Tb)) {
-        double ratio = (f_cap > 1e-6) ? (_.f_max[i] / f_cap) : 0.0;
-        
-        double current_stiffness = _.swing_adm_stiffness + ratio * (_.stance_adm_stiffness - _.swing_adm_stiffness);
-        double current_damping   = _.swing_adm_damping + ratio * (_.stance_adm_damping - _.swing_adm_damping);
-        double current_mass      = _.swing_adm_mass + ratio * (_.stance_adm_mass - _.swing_adm_mass);
+        bolt::Vec<3> p_adj = Tt.translation();
 
-        bolt::SE3<> T_adj = apply_admittance(current_stiffness, current_damping, current_mass, Tt, measured_forces[i], _.expected_fz[i], dt, i);
+        if (_.adm_enable) {
+            double ratio = (f_cap > 1e-6) ? (_.f_max[i] / f_cap) : 0.0;
+            
+            double current_stiffness = _.swing_adm_stiffness + ratio * (_.stance_adm_stiffness - _.swing_adm_stiffness);
+            double current_damping   = _.swing_adm_damping + ratio * (_.stance_adm_damping - _.swing_adm_damping);
+            double current_mass      = _.swing_adm_mass + ratio * (_.stance_adm_mass - _.swing_adm_mass);
+
+            bolt::Vec<3> p_rot = Tt.translation();
+
+            // Admittance Z offset
+            double z_offset = apply_admittance(current_stiffness, current_damping, current_mass, measured_forces[i], _.expected_fz[i], dt, i);
+
+            // Combine and clamp Z position
+            double z_unclamped = p_rot.z() + z_offset;
+            double z_clamped = std::clamp(z_unclamped, _.leg_z_min, _.leg_z_max);
+            p_adj.z() = z_clamped;
+
+            // Anti-windup for admittance
+            if (z_clamped != z_unclamped) {
+                _.adm_pos_z[i] = z_clamped - p_rot.z();
+                if ((z_clamped >= _.leg_z_max && _.adm_vel_z[i] > 0.0) ||
+                    (z_clamped <= _.leg_z_min && _.adm_vel_z[i] < 0.0)) {
+                    _.adm_vel_z[i] = 0.0;
+                }
+            }
+        }
+
+        bolt::SE3<> T_adj = Tt;
+        T_adj.translation() = p_adj;
         
         qli = bolt::expect(_.leg_model.IK((Tb.inverse() * T_adj).translation(), qli), "IK failure.");
         i++;
     }
 
-    _.gait.step(V, dt, _.is_in_contact);
+    _.gait.step(V, dt, _.touchdown_detected);
     return _.q;
 }
 
@@ -459,21 +572,29 @@ std::vector<double> TwistGait_Positional::distribute_weight(
     const std::vector<double>& f_max,
     double F_g,
     const Eigen::Vector3d& com,
-    bolt::VecCRef<> q)
+    const Eigen::Matrix3d& R_hb,
+    bolt::VecCRef<> q,
+    double tau_roll,
+    double tau_pitch)
 {
     const int n = nLegs();
     const int dof_per_leg = _.leg_model.nDof();
 
+    // Rotate CoM to gravity aligned frame
+    Eigen::Vector3d com_h = R_hb * com;
+
     Eigen::MatrixXd A(3, n);
     for(int i = 0; i < n; ++i) {
         bolt::Vec<> q_leg = q.segment(i * dof_per_leg, dof_per_leg);
-        bolt::Vec<3> p = (_.leg_Tb[i] * _.leg_model.FK(q_leg)).translation();
+        bolt::Vec<3> p_b = (_.leg_Tb[i] * _.leg_model.FK(q_leg)).translation();
+        Eigen::Vector3d p_h = R_hb * p_b;
         A(0, i) = 1.0;
-        A(1, i) = p.y();
-        A(2, i) = p.x();
+        A(1, i) = p_h.y();
+        A(2, i) = p_h.x();
     }
 
-    Eigen::Vector3d B(F_g, F_g * com.y(), F_g * com.x());
+    // Eigen::Vector3d B(F_g, F_g * com_h.y(), F_g * com_h.x());
+    Eigen::Vector3d B(F_g, F_g * com_h.y() + tau_roll, F_g * com_h.x() - tau_pitch);
     Eigen::Vector3d Q(1.0, _.beta, _.beta);
 
     Eigen::MatrixXd H = A.transpose() * Q.asDiagonal() * A + _.alpha * Eigen::MatrixXd::Identity(n, n);
@@ -482,25 +603,6 @@ std::vector<double> TwistGait_Positional::distribute_weight(
     Eigen::MatrixXd C = Eigen::MatrixXd::Identity(n, n);
     Eigen::VectorXd l = Eigen::VectorXd::Zero(n);
     Eigen::VectorXd u = Eigen::Map<const Eigen::VectorXd>(f_max.data(), n);
-
-    // if(!_.qp) {
-    //     _.qp.emplace(n, 0, n);
-    //     _.qp->settings.eps_abs = 1e-6;
-    //     _.qp->settings.eps_rel = 0.0;
-    //     _.qp->settings.max_iter = 50;
-    //     _.qp->settings.initial_guess = proxsuite::proxqp::InitialGuessStatus::WARM_START_WITH_PREVIOUS_RESULT;
-    //     _.qp->init(H, g, proxsuite::nullopt, proxsuite::nullopt, C, l, u);
-    // } else {
-    //     _.qp->update(H, g, proxsuite::nullopt, proxsuite::nullopt, C, l, u, true);
-    // }
-    // _.qp->solve();
-
-    // _.qp.emplace(n, 0, n);
-    // _.qp->settings.eps_abs = 1e-6;
-    // _.qp->settings.eps_rel = 0.0;
-    // _.qp->settings.max_iter = 50;
-    // _.qp->init(H, g, proxsuite::nullopt, proxsuite::nullopt, C, l, u);
-    // _.qp->solve();
 
     if(!_.qp) {
         _.qp.emplace(n, 0, n);
@@ -531,11 +633,10 @@ std::vector<double> TwistGait_Positional::distribute_weight(
     return f;
 }
 
-bolt::SE3<> TwistGait_Positional::apply_admittance(
+double TwistGait_Positional::apply_admittance(
     const double adm_stiffness,
     const double adm_damping,
     const double adm_mass,
-    const bolt::SE3<>& T_target, 
     bolt::VecCRef<3> measured_force,
     double expected_fz, 
     double dt, 
@@ -544,7 +645,7 @@ bolt::SE3<> TwistGait_Positional::apply_admittance(
 
     // Divide by zero and enable check
     if (adm_mass <= 1e-6 || !_.adm_enable) {
-        return T_target;
+        return 0.0;
     }
 
     // Isolate dynamic force
@@ -589,11 +690,7 @@ bolt::SE3<> TwistGait_Positional::apply_admittance(
 
     //------------------------------------------------------------------------
 
-    // Apply the calculated admittance adjustment to the target transform
-    bolt::SE3<> T_adj = T_target;
-    T_adj.translation().z() += _.adm_pos_z[i];
-
-    return T_adj;
+    return _.adm_pos_z[i];
 }
 
 // Calculate tip force from joint torques
@@ -743,7 +840,6 @@ bolt::Option<bolt::KinematicChain> KinematicChainFromYML(const YAML::Node& yml)
     }
     screw_axes.pop_back();
 
-    // return tgc::KinematicChain::make(screw_axes, T);
     auto ret = bolt::KinematicChain::make(screw_axes, T);
     if(ret.is_err()) return bolt::None;
     return bolt::Some(ret.get());

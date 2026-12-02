@@ -34,14 +34,6 @@ bolt::Option<bolt::Vec<6>> VFromStr(bolt::str s) {
     return bolt::Some(V);
 }
 
-/*
-void fix_base(Simulation& simulation) {
-    auto& model = simulation.model();
-    int root_joint_id = mj_name2id(&model, mjOBJ_JOINT, "root");
-    //TODO
-}
-*/
-
 int main(int argc, const char *argv[])
 {
     // Parse command line arguments
@@ -58,16 +50,8 @@ int main(int argc, const char *argv[])
     auto simulation = bolt::expect(Simulation::make_shared(args[1]), "Simulation should have loaded.");
 
     auto gait = tgc::TwistGait_Positional::make(YAML::LoadFile(args[2].c_str())).get();
-    //std::cerr << gait.gait_correlations() << "\n";
 
     auto viewer = bolt::expect(Viewer::make_shared(simulation), "Viewer should be constructed.");
-
-    /*
-    tgc::Permutation P_sim2gait = tgc::QPermutation(
-        simulation->joint_names(),
-        gait.jointNames()
-    ).get();
-    */
     
     // Set command velocity
     bolt::Vec<6> V_cmd = bolt::Vec<6>{0,0,0,  0,0,0};
@@ -83,6 +67,8 @@ int main(int argc, const char *argv[])
     plotjuggler_addr.sin_family = AF_INET;
     plotjuggler_addr.sin_port = htons(9870);
     plotjuggler_addr.sin_addr.s_addr = inet_addr("127.0.0.1");
+
+    const int base_id = mj_name2id(&simulation->model(), mjOBJ_BODY, "base");
 
     // Simulation loop
     while(!viewer->window_should_close()) {
@@ -117,20 +103,20 @@ int main(int argc, const char *argv[])
                 V_cmd = decay * V_cmd + (1. - decay) * V_rand;
             }
 
-            /*
-            if(t > 5.0) {
-                V_cmd.setZero();
-            }
-            */
-
-            // Measure gait controller step duration
-            //auto gait_controller_start = std::chrono::high_resolution_clock::now();
-
             // Get joint torques
             bolt::Vec<> tau_ext = simulation->joint_ext_eff();
 
             // Compute next joint positions
-            bolt::Vec<> next_q = gait.next_q(V_cmd, q, tau_ext, t, rtf * kControlRate);
+            bolt::Vec<3> base_rpy = simulation->base_rpy();
+            bolt::Vec<3> base_ang_vel = simulation->base_ang_vel();
+
+            // // Measure gait controller step duration
+            // auto gait_controller_start = std::chrono::high_resolution_clock::now();
+
+            bolt::Vec<> next_q = gait.next_q(V_cmd, q, tau_ext, base_rpy, base_ang_vel, t, rtf * kControlRate);
+
+            // std::chrono::duration<double> gait_controller_duration = std::chrono::high_resolution_clock::now() - gait_controller_start;
+            // std::cerr << "gait controller duration: " << gait_controller_duration.count() * 1000000 << " us\n";
             
             // Create JSON string for tip forces
             std::string json = "{";
@@ -149,12 +135,6 @@ int main(int argc, const char *argv[])
 
             // Send tip forces to PlotJuggler via UDP
             sendto(sock, json.c_str(), json.length(), 0, (struct sockaddr *)&plotjuggler_addr, sizeof(plotjuggler_addr));
-            
-
-            /*
-            auto gait_controller_duration = std::chrono::high_resolution_clock::now() - gait_controller_start;
-            std::cerr << "gait controller duration: " << 1e-9 * gait_controller_duration.count() << '\n';
-            */
 
             // Apply joint commands
             simulation->cmd_pos(next_q);

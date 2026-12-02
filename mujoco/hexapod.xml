@@ -25,7 +25,7 @@
   </asset>
 
 <worldbody>
-    <body name="base" pos="0 0 31e-2">
+    <body name="base" pos="0 0 41e-2">
       <site name="base_accel" />
       <freejoint name="root" />
       <geom type="box" size="15e-2 10e-2 2e-2" material="green" mass="2.6" />

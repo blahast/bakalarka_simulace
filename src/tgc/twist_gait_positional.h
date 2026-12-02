@@ -6,7 +6,7 @@
  * @date 2025-09-05
  * 
  * @author Štěpán Blaha (blahast2@cvut.cz) - úpravy a rozšíření
- * @date 2026-11-17
+ * @date 2026-11-25
  * 
  * @copyright Copyright (c) 2025-2026
  */
@@ -46,6 +46,8 @@ class TwistGait_Positional {
         std::vector<bolt::SE3Store<>> leg_Tb;           // Leg base transforms (from body to leg base)
         bolt::VecStore<>              nominal_leg_q;    // Nominal leg joint positions
         double                        ws_r;             // Workspace radius
+        double                        leg_z_min;        // Min leg tip Z in body frame
+        double                        leg_z_max;        // Max leg tip Z in body frame
 
         // Gait parameters and controller
         double                        step_h;           // Step height
@@ -70,6 +72,7 @@ class TwistGait_Positional {
         double                        swing_adm_mass;                   // Admittance mass (M)
 
         double                        force_ema;                        // Exponential moving average for measured force  
+        double                        adm_force_touchdown_threshold;    // Force threshold for touchdown detection
 
         // Weight compensation
         bool                          adm_robot_weight_compensation;    // Enable flag for robot weight compensation
@@ -77,10 +80,18 @@ class TwistGait_Positional {
         double                        expected_force_multiplier;        // Multiplier for expected force in admittance control
         double                        alpha;                            // Regularization parameter for weight distribution calculation
         double                        beta;                             // Momentum weight for weight distribution calculation
-        double                        weight_ramp_time;                 // Weight ramp time in seconds
+        double                        weight_ramp_time_contact;         // Weight ramp time in seconds for contact
+        double                        weight_ramp_time_no_contact;      // Weight ramp time in seconds for no contact
 
-        // Ground
-        double                        adm_force_touchdown_threshold;    // Force threshold for touchdown detection
+        // CoM compensation
+        bool                          CoM_compensation;                 // Enable CoM compensation
+
+        // Roll/pitch controller
+        bool                          posture_stabilization;            // Enable roll/pitch stabilization
+        double                        tilt_kp;                          // Proportional gain
+        double                        tilt_ki;                          // Integral gain
+        double                        tilt_kd;                          // Derivative gain
+        double                        tilt_max_torque;                  // Max correction torque for roll/pitch stabilization
 
         // Pinocchio dynamics model
         pinocchio::Model              pin_model;                        // Pinocchio rigid body model
@@ -94,18 +105,20 @@ class TwistGait_Positional {
         // --- State Variables ---
         
         // General
-        bolt::VecStore<>              q;                // Current joint angles
-        std::vector<bolt::Vec<3>>     tip_forces;       // Tip forces in base frame for all legs
-        std::vector<double>           expected_fz;      // Expected Z forces for all legs
-        std::vector<double>           contact_weight;   // Leg contact weights [0...1]
+        bolt::VecStore<>              q;                    // Current joint angles
+        std::vector<bolt::Vec<3>>     tip_forces;           // Tip forces in base frame for all legs
+        std::vector<double>           expected_fz;          // Expected Z forces for all legs
         
         // Admittance and contact
-        std::vector<double>           adm_pos_z;        // Admittance position state in Z axis
-        std::vector<double>           adm_vel_z;        // Admittance velocity state in Z axis
-        std::vector<bool>             is_in_contact;    // True if leg made physical contact during stance
-        std::vector<double>           force_ramp_time;  // Timer for ground search force ramp-up
-        std::vector<double>           f_max;            // Current max forces for weight distribution computation
-        std::vector<double>           f_qp;             // Last computed forces from QP solver for weight distribution
+        std::vector<double>           adm_pos_z;            // Admittance position state in Z axis
+        std::vector<double>           adm_vel_z;            // Admittance velocity state in Z axis
+        std::vector<bool>             touchdown_detected;   // True if leg made physical contact during stance
+        std::vector<double>           f_max;                // Current max forces for weight distribution computation
+        std::vector<double>           f_qp;                 // Last computed forces from QP solver for weight distribution
+
+        // Posture control states
+        double                        roll_int;             // Integrated roll error
+        double                        pitch_int;            // Integrated pitch error
     } _;
     template<typename... Args>
     explicit TwistGait_Positional(Args&&... args) : _{std::move<Args>(args)...} {
@@ -139,7 +152,9 @@ public:
     bolt::Vec<> next_q(
         bolt::VecCRef<6> V,
         bolt::VecCRef<>  q,
-        bolt::VecCRef<>  tau,  // New: Added tau for admittance control
+        bolt::VecCRef<>  tau,
+        bolt::VecCRef<3> base_rpy,
+        bolt::VecCRef<3> base_vel,
         double           t,
         double           dt);
 
@@ -155,14 +170,14 @@ public:
     }
 
 private:
-    // Applies admittance control to the target transform based on joint torques
-    bolt::SE3<> apply_admittance(const double adm_stiffness, const double adm_damping, const double adm_mass,const bolt::SE3<>& T_target, bolt::VecCRef<3> measured_force, double expected_fz, double dt, int i);
+    // Applies admittance control based on joint torques
+    double apply_admittance(const double adm_stiffness, const double adm_damping, const double adm_mass, bolt::VecCRef<3> measured_force, double expected_fz, double dt, int i);
     
     // Computes the measured force at the tip of leg
     bolt::Vec<3> compute_measured_force(int i, bolt::VecCRef<> tau_ext_leg, const bolt::SE3<>& Tb, bolt::VecCRef<> q);
 
     // Compute wight distribution using QP solver
-    std::vector<double> distribute_weight(const std::vector<double>& f_max, double F_g, const Eigen::Vector3d& com, bolt::VecCRef<> q);
+    std::vector<double> distribute_weight(const std::vector<double>& f_max, double F_g, const Eigen::Vector3d& com, const Eigen::Matrix3d& R_hb, bolt::VecCRef<> q, double tau_roll, double tau_pitch);
 };
 
 } // namespace tgc

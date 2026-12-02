@@ -42,4 +42,9 @@ tree = ET.parse("mujoco/hexapod_pinocchio.xml")
 root = tree.getroot()
 worldbody = root.find("worldbody")
 worldbody[:] = flatten_frames(worldbody)
+
+for geom in root.iter("geom"):
+    if geom.get("contype") == "0" and geom.get("conaffinity") == "0":
+        geom.set("contype", "2")
+
 tree.write("mujoco/hexapod_pinocchio.xml", encoding="utf-8")
