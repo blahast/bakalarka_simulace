@@ -1,0 +1,14 @@
+{
+  "files.watcherExclude": {
+    "**/.venv/**": true,
+    "**/build/**": true
+  },
+  "search.exclude": {
+    "**/.venv/**": true,
+    "**/build/**": true
+  },
+  "C_Cpp.files.exclude": {
+    "**/.venv/**": true,
+    "**/build/**": true
+  }
+}

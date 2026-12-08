@@ -6,7 +6,7 @@
  * @date 2025-09-05
  * 
  * @author Štěpán Blaha (blahast2@cvut.cz) - úpravy a rozšíření
- * @date 2026-11-17
+ * @date 2026-12-08
  * 
  * @copyright Copyright (c) 2025-2026
  */

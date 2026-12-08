@@ -6,7 +6,7 @@
  * @date 2025-09-05
  * 
  * @author Štěpán Blaha (blahast2@cvut.cz) - úpravy a rozšíření
- * @date 2026-11-25
+ * @date 2026-12-08
  * 
  * @copyright Copyright (c) 2025-2026
  */
@@ -93,6 +93,18 @@ class TwistGait_Positional {
         double                        tilt_kd;                          // Derivative gain
         double                        tilt_max_torque;                  // Max correction torque for roll/pitch stabilization
 
+        // Terrain adaptation
+        bool                          terrain_adaptation;               // Enable terrain plane estimation and alignment
+        double                        terrain_plane_ema;                // EMA factor for terrain plane filtering
+        double                        terrain_max_tilt;                 // Max allowed target roll/pitch [rad]
+
+        // Positional height controller
+        bool                          height_control;                   // Enable positional body height controller
+        double                        height_kp;                        // Proportional gain for height control
+        double                        height_ki;                        // Integral gain for height control
+        double                        height_max_offset;                // Max positional Z offset [m]
+        double                        nominal_height;                   // Nominal body height above ground [m]
+
         // Pinocchio dynamics model
         pinocchio::Model              pin_model;                        // Pinocchio rigid body model
         pinocchio::Data               pin_data;                         // Pinocchio pre-allocated data
@@ -119,6 +131,12 @@ class TwistGait_Positional {
         // Posture control states
         double                        roll_int;             // Integrated roll error
         double                        pitch_int;            // Integrated pitch error
+
+        // Terrain estimation and height control states
+        double                        terrain_roll;         // Filtered terrain roll in horizontal frame
+        double                        terrain_pitch;        // Filtered terrain pitch in horizontal frame
+        double                        current_height;       // Estimated body height above terrain plane
+        double                        height_int;           // Integrated height error for
     } _;
     template<typename... Args>
     explicit TwistGait_Positional(Args&&... args) : _{std::move<Args>(args)...} {
@@ -178,6 +196,9 @@ private:
 
     // Compute wight distribution using QP solver
     std::vector<double> distribute_weight(const std::vector<double>& f_max, double F_g, const Eigen::Vector3d& com, const Eigen::Matrix3d& R_hb, bolt::VecCRef<> q, double tau_roll, double tau_pitch);
+
+    // Estimates terrain plane roll, pitch, and body height in gravity-aligned frame
+    void estimate_terrain_plane(const Eigen::Matrix3d& R_hb, bolt::VecCRef<> q);
 };
 
 } // namespace tgc
