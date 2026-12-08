@@ -189,7 +189,7 @@ make_shared(std::shared_ptr<Simulation>& simulation)
     auto window = glfwCreateWindow(1200, 900, simulation->model().names, NULL, NULL);
     if(!window) return bolt::None;
     glfwMakeContextCurrent(window);
-    glfwSwapInterval(1);
+    glfwSwapInterval(0);
 
     // Prepare return value;
     auto viewer = std::shared_ptr<Viewer>(new Viewer({

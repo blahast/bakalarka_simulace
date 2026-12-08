@@ -40,14 +40,15 @@ class TwistGait {
         double                   r_ws;
         std::vector<bolt::SE3<>> T0;
         bool                     use_admittance;
+        double                   search_vel;
+        double                   leg_z_min;
 
         double duty_factor;
 
         std::vector<bolt::SE3<>>          T_tip;
         std::vector<bolt::Vec<6>>         V_tip;
         std::vector<bolt::Option<double>> phi;
-
-        // bool is_V_updated = false;
+        std::vector<bool>                 is_searching;
     } _self;
 
     template<typename = void, typename... Args>
@@ -69,13 +70,15 @@ public:
         double h_swing,
         double r_ws,
         const std::vector<bolt::SE3<>>& T0,
-        bool use_admittance
+        bool use_admittance,
+        double search_vel,
+        double leg_z_min
     );
 
     inline size_t nLegs() const { return _self.T0.size(); }
 
     void reset();
-    void step(bolt::VecCRef<6> V, double delta, const std::vector<bool>& is_in_contact);
+    void step(bolt::VecCRef<6> V, double delta, const std::vector<bool>& is_in_contact, const std::vector<bool>& is_loaded);
 
     inline const std::vector<bolt::SE3<>> T_tip() const {
         return _self.T_tip;
@@ -92,16 +95,22 @@ public:
     // Force a leg to be in the stance phase
     inline void force_stance(size_t leg_idx) {
         _self.phi[leg_idx] = bolt::None;
+        _self.is_searching[leg_idx] = false;
     }
 
-    // Get the phase of a leg (None if in stance, Some(phase) if in swing)
+    // Get the phase of a leg (None if in stance or searching, Some(phase) if in swing)
     inline bolt::Option<double> phase(size_t leg_idx) const {
         return _self.phi[leg_idx];
     }
 
-    // Returns true if the leg at the given index is in the stance phase.
+    // Returns true if leg is in stance
     inline bool is_stance(size_t leg_idx) const {
-        return !_self.phi[leg_idx].is_some();
+        return !_self.phi[leg_idx].is_some() && !_self.is_searching[leg_idx];
+    }
+
+    // Returns true if leg is searching for ground
+    inline bool is_searching(size_t leg_idx) const {
+        return _self.is_searching[leg_idx];
     }
 };
 

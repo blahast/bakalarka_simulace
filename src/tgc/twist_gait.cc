@@ -52,9 +52,7 @@ std::tuple<double, double, double> Tau_TauMax_Tau0(
 }
 
 /* static */
-bolt::Result<TwistGait, TwistGait::eError>
-TwistGait::
-make(
+bolt::Result<TwistGait, TwistGait::eError> TwistGait::make(
     ShapingFunction a,
     ShapingFunction b,
     ShapingFunction c,
@@ -63,7 +61,9 @@ make(
     double h_swing,
     double r_ws,
     const std::vector<bolt::SE3<>>& T0,
-    bool use_admittance
+    bool use_admittance,
+    double search_vel,
+    double leg_z_min
 ) {
     double row_sum = C.row(0).sum();
 
@@ -79,6 +79,7 @@ make(
     std::vector<bolt::SE3<>> _T0(T0);
     std::vector<bolt::SE3<>> _T_tip(T0);
     std::vector<bolt::Option<double>> phi(T0.size());
+    std::vector<bool> is_searching(T0.size(), false);
 
     std::vector<bolt::Vec<6>> V_tip(T0.size(), bolt::Vec<6>::Zero());
 
@@ -92,16 +93,17 @@ make(
         r_ws,
         _T0,
         use_admittance,
+        search_vel,
+        leg_z_min,
         duty_factor,
         _T_tip,
         V_tip,
-        phi
+        phi,
+        is_searching
     ));
 }
 
-void
-TwistGait::
-reset()
+void TwistGait::reset()
 {
     for(auto[tt, t0] : bolt::Zip(_self.T_tip, _self.T0)) {
         tt = t0;
@@ -109,16 +111,26 @@ reset()
     for(auto& p : _self.phi) {
         p = bolt::None;
     }
+    _self.is_searching.assign(nLegs(), false);
     for(auto& v : _self.V_tip) {
         v.setZero();
     }
-    // _self.is_V_updated = false;
 }
 
-void
-TwistGait::
-step(bolt::VecCRef<6> V, double delta, const std::vector<bool>& is_in_contact)
+void TwistGait::step(bolt::VecCRef<6> V, double delta, const std::vector<bool>& is_in_contact, const std::vector<bool>& is_loaded)
 {
+    // Handle transitions to stance -------------------------------------------
+    if(_self.use_admittance) {
+        for(int i = 0; i < nLegs(); ++i) {
+            if(_self.phi[i].is_some() && _self.phi[i].get() > 0.5 && is_in_contact[i]) {
+                _self.phi[i] = bolt::None;
+                _self.is_searching[i] = false;
+            } else if(_self.is_searching[i] && is_in_contact[i]) {
+                _self.is_searching[i] = false;
+            }
+        }
+    }
+
     // Compute State -----------------------------------------------------------
     bolt::Vec<> tau(nLegs());
     bolt::Vec<> tau_max(nLegs());
@@ -140,7 +152,7 @@ step(bolt::VecCRef<6> V, double delta, const std::vector<bool>& is_in_contact)
     double theta_remain_candidate = kInfty;
     int swing_candidate = -1;
     for(int i = 0; i < nLegs(); ++i) {
-        if(_self.phi[i].is_some()) continue;
+        if(_self.phi[i].is_some() || _self.is_searching[i]) continue;
         bool can_swing = true;
         for(int j = 0; j < nLegs(); ++j) {
             if(_self.phi[j].is_some()
@@ -149,14 +161,14 @@ step(bolt::VecCRef<6> V, double delta, const std::vector<bool>& is_in_contact)
                 can_swing = false;
             }
 
-            if(_self.use_admittance && _self.phi[j].is_some() && _self.C(i,j) == 1) {
+            if(_self.use_admittance && (_self.phi[j].is_some() || _self.is_searching[j] || !is_loaded[j]) && _self.C(i,j) == 1) {
                 can_swing = false;
             }
 
-            if(_self.use_admittance && !_self.phi[j].is_some() && _self.C(i,j) < 0.0 && !is_in_contact[j]) {
+            if(_self.use_admittance && _self.C(i,j) < 0.0 && (_self.is_searching[j] || (!_self.phi[j].is_some() && !is_loaded[j]))
+            ) {
                 can_swing = false;
             }
-
         }
         theta_remain = std::min(theta_remain, tau_max(i) - tau(i));
         can_swing = can_swing && (!V.isZero(0) || !tau.isZero(5e-2)); //TODO: Make into param.
@@ -170,7 +182,10 @@ step(bolt::VecCRef<6> V, double delta, const std::vector<bool>& is_in_contact)
     }
     if(swing_candidate >= 0) {
         for(int i = 0; i < nLegs(); ++i) {
-            if(_self.C(i, swing_candidate) == 1) _self.phi[i] = bolt::Some(0.);
+            if(_self.C(i, swing_candidate) == 1) {
+                _self.phi[i] = bolt::Some(0.);
+                _self.is_searching[i] = false;
+            }
         }
     }
 
@@ -204,6 +219,17 @@ step(bolt::VecCRef<6> V, double delta, const std::vector<bool>& is_in_contact)
                 + _self.b(phi) * V_lift
                 // + log(0.1)/scaled_tau_swing  * _self.c(phi) * V_err;  //TODO: Make into param.
                 + 2. * _self.c(phi) * V_err;  //TODO: Make into param.
+        } else if (_self.is_searching[i]) {
+            if (theta_remain > 0.) {
+                _self.V_tip[i] = -V;
+            } else {
+                _self.V_tip[i].setZero();
+            }
+
+            // Descend in Z until leg_z_min limit is reached
+            if (_self.T_tip[i].translation().z() > _self.leg_z_min) {
+                _self.V_tip[i](5) = -_self.search_vel;
+            }
         } else if (theta_remain > 0.) {
             _self.V_tip[i] = -V;
         } else {
@@ -214,7 +240,12 @@ step(bolt::VecCRef<6> V, double delta, const std::vector<bool>& is_in_contact)
     for(int i = 0; i < nLegs(); ++i) {
         if(_self.phi[i].is_some()) {
             _self.phi[i].get() += delta / scaled_tau_swing;
-            if(_self.phi[i].get() >= 1.) _self.phi[i] = bolt::None;
+            if(_self.phi[i].get() >= 1.) {
+                _self.phi[i] = bolt::None;
+                if(_self.use_admittance && !is_in_contact[i]) {
+                    _self.is_searching[i] = true;
+                }
+            }
         }
 
         _self.T_tip[i] = bolt::se3_exp(delta * _self.V_tip[i]) * _self.T_tip[i];

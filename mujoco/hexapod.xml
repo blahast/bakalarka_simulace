@@ -1,6 +1,8 @@
 <mujoco model="hexapod">
   <compiler autolimits="true"/>
 
+  <option timestep="0.001"/>
+
   <!-- <option gravity="0 0 0"/> -->
 
   <default>

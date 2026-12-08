@@ -80,8 +80,8 @@ class TwistGait_Positional {
         double                        expected_force_multiplier;        // Multiplier for expected force in admittance control
         double                        alpha;                            // Regularization parameter for weight distribution calculation
         double                        beta;                             // Momentum weight for weight distribution calculation
-        double                        weight_ramp_time_contact;         // Weight ramp time in seconds for contact
-        double                        weight_ramp_time_no_contact;      // Weight ramp time in seconds for no contact
+        double                        weight_ramp_time_load;            // Leg weight loading ramp time
+        double                        weight_ramp_time_unload;          // Leg weight unloading ramp time
 
         // CoM compensation
         bool                          CoM_compensation;                 // Enable CoM compensation

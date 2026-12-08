@@ -142,10 +142,11 @@ bolt::Option<TwistGait_Positional> TwistGait_Positional::make(const YAML::Node& 
         }
 
         // Gait parameters
-        auto gait_yml   = requireSection(yml_data, "gait");
-        double t_stance = requireParam<double>(gait_yml, "stance", "gait");
-        double t_swing  = requireParam<double>(gait_yml, "swing", "gait");
-        double step_h   = requireParam<double>(gait_yml, "step_height", "gait");
+        auto gait_yml     = requireSection(yml_data, "gait");
+        double t_stance   = requireParam<double>(gait_yml, "stance", "gait");
+        double t_swing    = requireParam<double>(gait_yml, "swing", "gait");
+        double step_h     = requireParam<double>(gait_yml, "step_height", "gait");
+        double search_vel = requireParam<double>(gait_yml, "search_vel", "gait");
 
         // Legs
         auto legs_yml = requireSection(yml_data, "legs");
@@ -205,8 +206,8 @@ bolt::Option<TwistGait_Positional> TwistGait_Positional::make(const YAML::Node& 
         double expected_force_multiplier        = requireParam<double>(weight_yml, "expected_force_multiplier", "admittance.weight_compensation");
         double alpha                            = requireParam<double>(weight_yml, "alpha", "admittance.weight_compensation");
         double beta                             = requireParam<double>(weight_yml, "beta", "admittance.weight_compensation");
-        double weight_ramp_time_contact         = requireParam<double>(weight_yml, "ramp_time_contact", "admittance.weight_compensation");
-        double weight_ramp_time_no_contact      = requireParam<double>(weight_yml, "ramp_time_no_contact", "admittance.weight_compensation");
+        double weight_ramp_time_load            = requireParam<double>(weight_yml, "weight_ramp_time_load", "admittance.weight_compensation");
+        double weight_ramp_time_unload          = requireParam<double>(weight_yml, "weight_ramp_time_unload", "admittance.weight_compensation");
 
         // CoM compensation
         bool        CoM_compensation            = requireParam<bool>(com_yml, "enable", "admittance.com_compensation");
@@ -279,11 +280,13 @@ bolt::Option<TwistGait_Positional> TwistGait_Positional::make(const YAML::Node& 
             LiftSin(),
             GainCos(),
             C,
-            1.,
+            t_swing,
             step_h,
             wsr,
             T0,
-            adm_enable
+            adm_enable,
+            search_vel,
+            leg_z_min
         );
 
         // Check if gait controller was successfully created
@@ -320,8 +323,8 @@ bolt::Option<TwistGait_Positional> TwistGait_Positional::make(const YAML::Node& 
             expected_force_multiplier,
             alpha,
             beta,
-            weight_ramp_time_contact,
-            weight_ramp_time_no_contact,
+            weight_ramp_time_load,
+            weight_ramp_time_unload,
             CoM_compensation,
             posture_stabilization,
             tilt_kp,
@@ -365,7 +368,7 @@ void TwistGait_Positional::reset()
     _.expected_fz.assign(nLegs(), 0.0);
     
     // Initialize contact state vector
-    _.touchdown_detected.assign(nLegs(), false);
+    _.touchdown_detected.assign(nLegs(), true);
 
     // Initialize QP solver
     _.qp.reset();
@@ -459,8 +462,8 @@ bolt::Vec<> TwistGait_Positional::next_q(
             
             _.tip_forces[i] = measured_forces[i];
 
-            if (_.gait.is_stance(i)) {
-                // First stance contact
+            if (_.gait.is_stance(i) || _.gait.is_searching(i)) {
+                // First stance or search contact
                 if (!_.touchdown_detected[i] && measured_forces[i].z() > _.adm_force_touchdown_threshold) {
                     _.touchdown_detected[i] = true;
                 }
@@ -479,10 +482,7 @@ bolt::Vec<> TwistGait_Positional::next_q(
         // Update force and admittance ramp
         for(int i = 0; i < nLegs(); ++i) {
             const double target = (_.gait.is_stance(i) || _.touchdown_detected[i]) ? f_cap : 0.0;
-
-            // Select ramp time
-            const bool is_unloading = (target < _.f_max[i]);
-            const double ramp_time = (_.touchdown_detected[i] || is_unloading) ? _.weight_ramp_time_contact: _.weight_ramp_time_no_contact;
+            const double ramp_time = (target < _.f_max[i]) ? _.weight_ramp_time_unload : _.weight_ramp_time_load;
             const double rate = (ramp_time > 0.0) ? f_cap / ramp_time : 1e9;
 
             // Ramp f_max towards target
@@ -616,7 +616,13 @@ bolt::Vec<> TwistGait_Positional::next_q(
         i++;
     }
 
-    _.gait.step(V, dt, _.touchdown_detected);
+    std::vector<bool> is_loaded(nLegs(), false);
+    for(int i = 0; i < nLegs(); ++i) {
+        is_loaded[i] = _.touchdown_detected[i] && (_.f_max[i] >= 0.7 * f_cap);
+    }
+
+    _.gait.step(V, dt, _.touchdown_detected, is_loaded);
+
     return _.q;
 }
 

@@ -14,22 +14,23 @@ leg_tmpl:
   leg_z_max: 0.0
 
 gait:
-  step_height: 0.10
+  step_height: 0.1
   stance: 1.0
   swing: 1.0
+  search_vel: 0.05
 
 admittance:
   enable: true
-  force_touchdown_threshold: 5.0
+  force_touchdown_threshold: 1
   force_ema: 0.5
 
   stance:
-    virtual_stiffness: 100.0
+    virtual_stiffness: 300.0
     virtual_damping_ratio: 1.0
-    virtual_mass: 3.0
+    virtual_mass: 4.0
 
   swing:
-    virtual_stiffness: 200.0
+    virtual_stiffness: 500.0
     virtual_damping_ratio: 1.0
     virtual_mass: 3.0
 
@@ -39,8 +40,8 @@ admittance:
     expected_force_multiplier: 0.99
     alpha: 1e-4
     beta: 0.9
-    ramp_time_contact: 0.1
-    ramp_time_no_contact: 0.5
+    weight_ramp_time_load: 0.3
+    weight_ramp_time_unload: 0.1
 
   com_compensation:
     enable: true
@@ -59,9 +60,9 @@ admittance:
     max_tilt_deg: 20.0
 
   height_control:
-    enable: false
-    kp: 0.4
-    ki: 2.0
+    enable: true
+    kp: 0.6
+    ki: 3.0
     max_offset: 0.08
 
 legs:
