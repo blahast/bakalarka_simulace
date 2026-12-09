@@ -39,9 +39,8 @@ class TwistGait {
         double                   h_swing;   
         double                   r_ws;
         std::vector<bolt::SE3<>> T0;
-        bool                     use_admittance;
+        bool                     touchdown_driven;
         double                   search_vel;
-        double                   leg_z_min;
 
         double duty_factor;
 
@@ -49,10 +48,17 @@ class TwistGait {
         std::vector<bolt::Vec<6>>         V_tip;
         std::vector<bolt::Option<double>> phi;
         std::vector<bool>                 is_searching;
-    } _self;
+
+        // Recovery reflex state
+        int                      max_recovery_attempts = 3;
+        std::vector<bool>        is_recovering;
+        std::vector<int>         recovery_attempts;
+        std::vector<bolt::SE3<>> T_recovery_target;
+        bool                     z_limit_reached = false;
+    } _self;            
 
     template<typename = void, typename... Args>
-    explicit TwistGait(Args&&... args) : _self{std::move<Args>(args)...} {
+    explicit TwistGait(Args&&... args) : _self{std::forward<Args>(args)...} {
         reset();
     }
 public:
@@ -70,17 +76,16 @@ public:
         double h_swing,
         double r_ws,
         const std::vector<bolt::SE3<>>& T0,
-        bool use_admittance,
-        double search_vel,
-        double leg_z_min
+        bool touchdown_driven,
+        double search_vel
     );
 
     inline size_t nLegs() const { return _self.T0.size(); }
 
     void reset();
-    void step(bolt::VecCRef<6> V, double delta, const std::vector<bool>& is_in_contact, const std::vector<bool>& is_loaded);
+    void step(bolt::VecCRef<6> V, double delta, const std::vector<bool>& is_in_contact, const std::vector<bool>& is_loaded, const std::vector<bool>& at_z_limit);
 
-    inline const std::vector<bolt::SE3<>> T_tip() const {
+    inline const std::vector<bolt::SE3<>>& T_tip() const {
         return _self.T_tip;
     }
 
@@ -96,6 +101,8 @@ public:
     inline void force_stance(size_t leg_idx) {
         _self.phi[leg_idx] = bolt::None;
         _self.is_searching[leg_idx] = false;
+        _self.is_recovering[leg_idx] = false;
+        _self.recovery_attempts[leg_idx] = 0;
     }
 
     // Get the phase of a leg (None if in stance or searching, Some(phase) if in swing)
@@ -111,6 +118,11 @@ public:
     // Returns true if leg is searching for ground
     inline bool is_searching(size_t leg_idx) const {
         return _self.is_searching[leg_idx];
+    }
+
+    // Returns true if a leg exhausted recovery attempts
+    inline bool is_z_limit_reached() const {
+        return _self.z_limit_reached;
     }
 };
 

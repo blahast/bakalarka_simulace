@@ -6,7 +6,7 @@ import os
 grid_size = 30
 box_half_size = 0.1
 min_box_height = 0.01
-max_box_height = 0.04
+max_box_height = 0.06
 
 grid_elements = ""
 offset = (grid_size - 1) * box_half_size
@@ -41,7 +41,7 @@ xml_content = f"""<mujoco model="generated_scene">
 </mujoco>
 """
 
-output_path = "mujoco/scene-outrun_rough.xml"
+output_path = "mujoco/scene-outrun_roughrough.xml"
 
 os.makedirs(os.path.dirname(output_path), exist_ok=True)
 

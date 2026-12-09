@@ -145,7 +145,7 @@ int main(int argc, const char *argv[])
                 // // Measure gait controller step duration
                 // auto gait_controller_start = std::chrono::high_resolution_clock::now();
 
-                bolt::Vec<> next_q = gait.next_q(V_cmd, q, tau_ext, base_rpy, base_ang_vel, t, control_dt);
+                bolt::Vec<> next_q = gait.next_q(V_cmd, q, tau_ext, base_rpy, base_ang_vel, control_dt);
 
                 // std::chrono::duration<double> gait_controller_duration = std::chrono::high_resolution_clock::now() - gait_controller_start;
                 // std::cerr << "gait controller duration: " << gait_controller_duration.count() * 1000000 << " us\n";

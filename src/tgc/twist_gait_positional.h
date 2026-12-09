@@ -53,6 +53,8 @@ class TwistGait_Positional {
         double                        step_h;           // Step height
         double                        t_stance;         // Stance time
         double                        t_swing;          // Swing time
+        bool                          touchdown_driven; // Enable touchdown-driven swing -> stance transition
+
         bolt::VecStore<>              leg_gait_offset;  // Leg gait offsets (phase offsets for each leg)
         bolt::MatStore<>              G;                // Gait correlations
         TwistGait                     gait;             // Twist gait controller (generates leg tip positions)
@@ -139,7 +141,7 @@ class TwistGait_Positional {
         double                        height_int;           // Integrated height error for
     } _;
     template<typename... Args>
-    explicit TwistGait_Positional(Args&&... args) : _{std::move<Args>(args)...} {
+    explicit TwistGait_Positional(Args&&... args) : _{std::forward<Args>(args)...} {
         reset();
     }
 public:
@@ -172,8 +174,7 @@ public:
         bolt::VecCRef<>  q,
         bolt::VecCRef<>  tau,
         bolt::VecCRef<3> base_rpy,
-        bolt::VecCRef<3> base_vel,
-        double           t,
+        bolt::VecCRef<3> base_ang_vel,
         double           dt);
 
     // Returns current gait correlations matrix

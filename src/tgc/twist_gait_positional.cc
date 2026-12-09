@@ -23,25 +23,6 @@
 
 namespace tgc {
 
-double a(double t, double T) { return cos(2*M_PI*t/T); }
-double A(double t, double T) { return T/2/M_PI*sin(2*M_PI*t/T); }
-double int_a(double t1, double t2, double T) { return A(t2, T) - A(t1, T); }
-
-double b(double t, double T) { return M_PI/T*sin(2*M_PI*t/T); }
-double B(double t, double T) { return -.5*cos(2*M_PI*t/T); }
-double int_b(double t1, double t2, double T) { return B(t2, T) - B(t1, T); }
-
-double c(double t, double T) { return 1 - cos(2*M_PI*t/T); }
-// double C(double t, double T) { return t - T/2/M_PI*cos(2*M_PI*t/T); }
-// double int_c(double t1, double t2, double T) { return C(t2, T) - C(t1, T); }
-
-inline double BoundedReciprocal(double x, double ub) {
-    bolt::expect(x != 0, "Value s/b non-zero.");
-    bolt::expect(ub > 0, "Upper bound s/b positive.");
-    return std::max(std::min(1/x, ub), -ub);
-    // return tanh(ub*x)/abs(x);
-}
-
 bolt::Mat<> GaitCorrelations(
     double t_stance,
     double t_swing,
@@ -49,30 +30,15 @@ bolt::Mat<> GaitCorrelations(
 
 Eigen::Map<const bolt::Vec<>> EigenFromStd(const std::vector<double>& v);
 
-bolt::Option<double> GammaCosLaw(double a, double b, double c);
-
-std::tuple<double, double, double> Theta_ThetaBound_ThetaBoundMax(
-    bolt::VecCRef<6> V,
-    bolt::VecCRef<3> tip_position,
-    bolt::VecCRef<3> ws_center,
-    double ws_r,
-    double step_h);
-
 bolt::Option<bolt::SE3<>> TranformFromXYZRPY(const YAML::Node& array6);
 
 bolt::Option<bolt::Vec<>> VectorFromYAML(const YAML::Node& array);
 
 bolt::Option<bolt::KinematicChain> KinematicChainFromYML(const YAML::Node& yml);
 
-template<typename T>
-T getOr(bolt::Option<T> opt, T alt) {
-    if(opt.is_none()) return alt;
-    return opt.get();
-}
-
 namespace {
 
-// Strictly parse a required parameter from a YAML node
+// Parse a required parameter from a YAML node
 template<typename T>
 T requireParam(const YAML::Node& node, const std::string& key, const std::string& section_path) {
     if (!node || !node.IsMap() || !node[key].IsDefined() || node[key].IsNull()) {
@@ -142,11 +108,12 @@ bolt::Option<TwistGait_Positional> TwistGait_Positional::make(const YAML::Node& 
         }
 
         // Gait parameters
-        auto gait_yml     = requireSection(yml_data, "gait");
-        double t_stance   = requireParam<double>(gait_yml, "stance", "gait");
-        double t_swing    = requireParam<double>(gait_yml, "swing", "gait");
-        double step_h     = requireParam<double>(gait_yml, "step_height", "gait");
-        double search_vel = requireParam<double>(gait_yml, "search_vel", "gait");
+        auto gait_yml         = requireSection(yml_data, "gait");
+        double t_stance       = requireParam<double>(gait_yml, "stance", "gait");
+        double t_swing        = requireParam<double>(gait_yml, "swing", "gait");
+        double step_h         = requireParam<double>(gait_yml, "step_height", "gait");
+        double search_vel     = requireParam<double>(gait_yml, "search_vel", "gait");
+        bool touchdown_driven = requireParam<bool>(gait_yml, "touchdown_driven", "gait");
 
         // Legs
         auto legs_yml = requireSection(yml_data, "legs");
@@ -284,9 +251,8 @@ bolt::Option<TwistGait_Positional> TwistGait_Positional::make(const YAML::Node& 
             step_h,
             wsr,
             T0,
-            adm_enable,
-            search_vel,
-            leg_z_min
+            touchdown_driven,
+            search_vel
         );
 
         // Check if gait controller was successfully created
@@ -306,6 +272,7 @@ bolt::Option<TwistGait_Positional> TwistGait_Positional::make(const YAML::Node& 
             step_h,
             t_stance,
             t_swing,
+            touchdown_driven,
             EigenFromStd(leg_gait_offset).matrix(),
             C,
             gait_res.get(),
@@ -424,7 +391,6 @@ bolt::Vec<> TwistGait_Positional::next_q(
     bolt::VecCRef<> tau,
     bolt::VecCRef<3> base_rpy,
     bolt::VecCRef<3> base_ang_vel,
-    double t,
     double dt)
 {
     bolt::expect(bolt::Linear(V).z() == 0. && bolt::Angular(V).x() == 0. && bolt::Angular(V).y() == 0., "Command velocity should be planar.");
@@ -437,7 +403,7 @@ bolt::Vec<> TwistGait_Positional::next_q(
 
     double height_offset_z = 0.0;
 
-    if (_.adm_enable) {
+    if (_.adm_enable || _.touchdown_driven) {
         // Measure forces and manage contact state for all legs
         for(int i = 0; i < nLegs(); ++i) {
             auto tau_i = tau.segment(i * _.leg_model.nDof(), _.leg_model.nDof());
@@ -478,10 +444,14 @@ bolt::Vec<> TwistGait_Positional::next_q(
                 }
             }
         }
+    } else {
+        _.touchdown_detected.assign(nLegs(), false);
+    }
 
+    if (_.adm_enable) {
         // Update force and admittance ramp
         for(int i = 0; i < nLegs(); ++i) {
-            const double target = (_.gait.is_stance(i) || _.touchdown_detected[i]) ? f_cap : 0.0;
+            const double target = (_.gait.is_stance(i) || (_.touchdown_driven && _.touchdown_detected[i])) ? f_cap : 0.0;
             const double ramp_time = (target < _.f_max[i]) ? _.weight_ramp_time_unload : _.weight_ramp_time_load;
             const double rate = (ramp_time > 0.0) ? f_cap / ramp_time : 1e9;
 
@@ -521,13 +491,16 @@ bolt::Vec<> TwistGait_Positional::next_q(
             // Compute CoM in robot base frame using Pinocchio
             Eigen::Vector3d com = Eigen::Vector3d::Zero();
             if (_.CoM_compensation && _.pin_initialized) {
-                for (int i = 0; i < q.size(); ++i) {
-                    if (_.q_to_pin_idx[i] >= 0) {
+                const Eigen::Index n_map = std::min(q.size(), static_cast<Eigen::Index>(_.q_to_pin_idx.size()));
+                for (Eigen::Index i = 0; i < n_map; ++i) {
+                    if (_.q_to_pin_idx[i] >= 0 && _.q_to_pin_idx[i] < _.q_pin.size()) {
                         _.q_pin[_.q_to_pin_idx[i]] = q[i];
                     }
                 }
                 com = pinocchio::centerOfMass(_.pin_model, _.pin_data, _.q_pin); // Compute CoM in world frame
-                com = _.pin_data.oMi[1].actInv(com); // Transform CoM to base frame
+                if (_.pin_data.oMi.size() > 1) {
+                    com = _.pin_data.oMi[1].actInv(com); // Transform CoM to base frame
+                }
             }
 
             // Roll/pitch stabilization torque
@@ -567,8 +540,6 @@ bolt::Vec<> TwistGait_Positional::next_q(
         } else {
             _.expected_fz.assign(nLegs(), 0.0);
         }
-    } else {
-        _.touchdown_detected.assign(nLegs(), false);
     }
 
     // Split q into segments
@@ -578,6 +549,7 @@ bolt::Vec<> TwistGait_Positional::next_q(
     }
 
     // Apply posture control, admittance control, Z clamping
+    std::vector<bool> at_z_limit(nLegs(), false);
     int i = 0;
     for(auto[Tt, qli, Tb] : bolt::Zip(_.gait.T_tip(), ql, _.leg_Tb)) {
         bolt::Vec<3> p_adj = Tt.translation();
@@ -609,6 +581,9 @@ bolt::Vec<> TwistGait_Positional::next_q(
             }
         }
 
+        // Check if leg is at z limit
+        at_z_limit[i] = (p_adj.z() <= _.leg_z_min);
+
         bolt::SE3<> T_adj = Tt;
         T_adj.translation() = p_adj;
         
@@ -618,10 +593,14 @@ bolt::Vec<> TwistGait_Positional::next_q(
 
     std::vector<bool> is_loaded(nLegs(), false);
     for(int i = 0; i < nLegs(); ++i) {
-        is_loaded[i] = _.touchdown_detected[i] && (_.f_max[i] >= 0.7 * f_cap);
+        if (_.adm_enable) {
+            is_loaded[i] = _.touchdown_detected[i] && (_.f_max[i] >= 0.7 * f_cap);
+        } else {
+            is_loaded[i] = _.touchdown_detected[i];
+        }
     }
 
-    _.gait.step(V, dt, _.touchdown_detected, is_loaded);
+    _.gait.step(V, dt, _.touchdown_detected, is_loaded, at_z_limit);
 
     return _.q;
 }
@@ -723,20 +702,21 @@ std::vector<double> TwistGait_Positional::distribute_weight(
 
     if(!_.qp) {
         _.qp.emplace(n, 0, n);
-        _.qp->settings.eps_abs = 1e-6;
-        _.qp->settings.eps_rel = 0.0;
-        _.qp->settings.max_iter = 50;
+        _.qp->settings.eps_abs = 1e-4;
+        _.qp->settings.eps_rel = 1e-4;
+        _.qp->settings.max_iter = 200;
         _.qp->settings.initial_guess = proxsuite::proxqp::InitialGuessStatus::WARM_START;
         _.qp->init(H, g, proxsuite::nullopt, proxsuite::nullopt, C, l, u);
         _.qp->solve();
     } else {
         Eigen::VectorXd x_prev = _.qp->results.x;
-        _.qp->update(H, g, proxsuite::nullopt, proxsuite::nullopt, proxsuite::nullopt, proxsuite::nullopt, u, false);
+        _.qp->update(H, g, proxsuite::nullopt, proxsuite::nullopt, proxsuite::nullopt, proxsuite::nullopt, u, true);
         _.qp->solve(x_prev, proxsuite::nullopt, proxsuite::nullopt);
     }
 
     std::vector<double> f(n, 0.0);
-    if(_.qp->results.info.status == proxsuite::proxqp::QPSolverOutput::PROXQP_SOLVED) {
+    const auto status = _.qp->results.info.status;
+    if(status == proxsuite::proxqp::QPSolverOutput::PROXQP_SOLVED || (status == proxsuite::proxqp::QPSolverOutput::PROXQP_MAX_ITER_REACHED && _.qp->results.x.allFinite())) {
         for(int i = 0; i < n; ++i) {
             f[i] = std::clamp(_.qp->results.x(i), 0.0, f_max[i]);
         }
@@ -947,12 +927,15 @@ bolt::Option<bolt::Vec<>> VectorFromYAML(const YAML::Node& array)
 
 bolt::Option<bolt::KinematicChain> KinematicChainFromYML(const YAML::Node& yml)
 {
-    if(!yml.IsSequence()) return bolt::None;
+    if(!yml.IsSequence() || yml.size() == 0) return bolt::None;
 
     std::vector<bolt::Unaligned_t<bolt::Vec<6>>> screw_axes;
     bolt::SE3<> T = bolt::SE3<>::Identity();
     for(auto xyzrpy : yml) {
-        T = T * TranformFromXYZRPY(xyzrpy).get();
+        auto T_step = TranformFromXYZRPY(xyzrpy);
+        if(T_step.is_none()) return bolt::None;
+
+        T = T * T_step.get();
         screw_axes.push_back(bolt::SE3_Ad(T, bolt::Vec<6>{0,0,1,0,0,0}));
     }
     screw_axes.pop_back();
