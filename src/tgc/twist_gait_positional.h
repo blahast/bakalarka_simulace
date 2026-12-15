@@ -102,9 +102,8 @@ class TwistGait_Positional {
 
         // Positional height controller
         bool                          height_control;                   // Enable positional body height controller
-        double                        height_kp;                        // Proportional gain for height control
-        double                        height_ki;                        // Integral gain for height control
-        double                        height_max_offset;                // Max positional Z offset [m]
+        double                        height_kp;                        // Gain of the height controller
+        double                        height_max_rate;                  // Max rate of the tip Z offset [m/s]
         double                        nominal_height;                   // Nominal body height above ground [m]
 
         // Pinocchio dynamics model
@@ -138,7 +137,6 @@ class TwistGait_Positional {
         double                        terrain_roll;         // Filtered terrain roll in horizontal frame
         double                        terrain_pitch;        // Filtered terrain pitch in horizontal frame
         double                        current_height;       // Estimated body height above terrain plane
-        double                        height_int;           // Integrated height error for
     } _;
     template<typename... Args>
     explicit TwistGait_Positional(Args&&... args) : _{std::forward<Args>(args)...} {
@@ -198,8 +196,8 @@ private:
     // Compute wight distribution using QP solver
     std::vector<double> distribute_weight(const std::vector<double>& f_max, double F_g, const Eigen::Vector3d& com, const Eigen::Matrix3d& R_hb, bolt::VecCRef<> q, double tau_roll, double tau_pitch);
 
-    // Estimates terrain plane roll, pitch, and body height in gravity-aligned frame
-    void estimate_terrain_plane(const Eigen::Matrix3d& R_hb, bolt::VecCRef<> q);
+    // Estimates terrain plane roll, pitch, and body height in gravity-aligned frame.
+    bool estimate_terrain_plane(const Eigen::Matrix3d& R_hb, bolt::VecCRef<> q);
 };
 
 } // namespace tgc

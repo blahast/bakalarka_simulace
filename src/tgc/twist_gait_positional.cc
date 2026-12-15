@@ -195,8 +195,7 @@ bolt::Option<TwistGait_Positional> TwistGait_Positional::make(const YAML::Node& 
         // Height control
         bool   height_control                   = requireParam<bool>(height_yml, "enable", "admittance.height_control");
         double height_kp                        = requireParam<double>(height_yml, "kp", "admittance.height_control");
-        double height_ki                        = requireParam<double>(height_yml, "ki", "admittance.height_control");
-        double height_max_offset                = requireParam<double>(height_yml, "max_offset", "admittance.height_control");
+        double height_max_rate                  = requireParam<double>(height_yml, "max_rate", "admittance.height_control");
 
         // Initialize Pinocchio model
         pinocchio::Model pin_model;
@@ -303,8 +302,7 @@ bolt::Option<TwistGait_Positional> TwistGait_Positional::make(const YAML::Node& 
             terrain_max_tilt,
             height_control,
             height_kp,
-            height_ki,
-            height_max_offset,
+            height_max_rate,
             nominal_height,
             pin_model,
             pin_data,
@@ -352,7 +350,6 @@ void TwistGait_Positional::reset()
     _.terrain_roll = 0.0;
     _.terrain_pitch = 0.0;
     _.current_height = _.nominal_height;
-    _.height_int = 0.0;
 }
 
 void TwistGait_Positional::printLegs() const
@@ -401,7 +398,7 @@ bolt::Vec<> TwistGait_Positional::next_q(
 
     std::vector<bolt::Vec<3>> measured_forces(nLegs(), bolt::Vec<3>::Zero());
 
-    double height_offset_z = 0.0;
+    double dz_ref = 0.0;
 
     if (_.adm_enable || _.touchdown_driven) {
         // Measure forces and manage contact state for all legs
@@ -470,21 +467,16 @@ bolt::Vec<> TwistGait_Positional::next_q(
         Eigen::Matrix3d R_hb = (Eigen::AngleAxisd(base_rpy.y(), Eigen::Vector3d::UnitY()) * Eigen::AngleAxisd(base_rpy.x(), Eigen::Vector3d::UnitX())).toRotationMatrix();
 
         // Estimate terrain plane and body height from stance leg positions
+        bool height_estimate_valid = false;
         if (_.terrain_adaptation || _.height_control) {
-            estimate_terrain_plane(R_hb, q);
+            height_estimate_valid = estimate_terrain_plane(R_hb, q);
         }
 
-        // Positional body height controller (PI)
-        if (_.height_control) {
+        // Body height controller
+        if (_.height_control && height_estimate_valid) {
             const double height_err = _.nominal_height - _.current_height;
 
-            if (_.height_ki > 1e-6) {
-                const double max_int = _.height_max_offset / _.height_ki;
-                _.height_int = std::clamp(_.height_int + height_err * dt, -max_int, max_int);
-            }
-
-            // Positive height_err (body too low) requires pushing feet down (negative Z in base frame)
-            height_offset_z = std::clamp(-(_.height_kp * height_err + _.height_ki * _.height_int), -_.height_max_offset, _.height_max_offset);
+            dz_ref = std::clamp(-_.height_kp * height_err, -_.height_max_rate, _.height_max_rate);
         }
 
         if (_.adm_robot_weight_compensation) {
@@ -550,6 +542,8 @@ bolt::Vec<> TwistGait_Positional::next_q(
 
     // Apply posture control, admittance control, Z clamping
     std::vector<bool> at_z_limit(nLegs(), false);
+    bool any_stance_at_z_min = false;
+    bool any_stance_at_z_max = false;
     int i = 0;
     for(auto[Tt, qli, Tb] : bolt::Zip(_.gait.T_tip(), ql, _.leg_Tb)) {
         bolt::Vec<3> p_adj = Tt.translation();
@@ -567,13 +561,13 @@ bolt::Vec<> TwistGait_Positional::next_q(
             double z_offset = apply_admittance(current_stiffness, current_damping, current_mass, measured_forces[i], _.expected_fz[i], dt, i);
 
             // Combine and clamp Z position
-            double z_unclamped = p_rot.z() + z_offset + height_offset_z;
+            double z_unclamped = p_rot.z() + z_offset;
             double z_clamped = std::clamp(z_unclamped, _.leg_z_min, _.leg_z_max);
             p_adj.z() = z_clamped;
 
             // Anti-windup for admittance
             if (z_clamped != z_unclamped) {
-                _.adm_pos_z[i] = z_clamped - p_rot.z() - height_offset_z;
+                _.adm_pos_z[i] = z_clamped - p_rot.z();
                 if ((z_clamped >= _.leg_z_max && _.adm_vel_z[i] > 0.0) ||
                     (z_clamped <= _.leg_z_min && _.adm_vel_z[i] < 0.0)) {
                     _.adm_vel_z[i] = 0.0;
@@ -583,6 +577,10 @@ bolt::Vec<> TwistGait_Positional::next_q(
 
         // Check if leg is at z limit
         at_z_limit[i] = (p_adj.z() <= _.leg_z_min);
+        if (_.gait.is_stance(i)) {
+            if (p_adj.z() <= _.leg_z_min) any_stance_at_z_min = true;
+            if (p_adj.z() >= _.leg_z_max) any_stance_at_z_max = true;
+        }
 
         bolt::SE3<> T_adj = Tt;
         T_adj.translation() = p_adj;
@@ -600,12 +598,20 @@ bolt::Vec<> TwistGait_Positional::next_q(
         }
     }
 
-    _.gait.step(V, dt, _.touchdown_detected, is_loaded, at_z_limit);
+    // Prevent height control from driving stance legs past Z limits
+    if (any_stance_at_z_min && dz_ref < 0.0) {
+        dz_ref = 0.0;
+    }
+    if (any_stance_at_z_max && dz_ref > 0.0) {
+        dz_ref = 0.0;
+    }
+
+    _.gait.step(V, dt, _.touchdown_detected, is_loaded, at_z_limit, dz_ref);
 
     return _.q;
 }
 
-void TwistGait_Positional::estimate_terrain_plane(const Eigen::Matrix3d& R_hb, bolt::VecCRef<> q)
+bool TwistGait_Positional::estimate_terrain_plane(const Eigen::Matrix3d& R_hb, bolt::VecCRef<> q)
 {
     const int n = nLegs();
     const int dof_per_leg = _.leg_model.nDof();
@@ -623,7 +629,7 @@ void TwistGait_Positional::estimate_terrain_plane(const Eigen::Matrix3d& R_hb, b
 
     // At least 3 contact points to define a plane
     if (contact_pts_h.size() < 3) {
-        return;
+        return false;
     }
 
     const int m = static_cast<int>(contact_pts_h.size());
@@ -637,8 +643,13 @@ void TwistGait_Positional::estimate_terrain_plane(const Eigen::Matrix3d& R_hb, b
         z(i)    = contact_pts_h[i].z();
     }
 
-    // Least-squares for plane z = a*x + b*y + c
-    Eigen::Vector3d coeffs = A.colPivHouseholderQr().solve(z);
+    // Least-squares for plane z = a*x + b*y + c (reject degenerate cases)
+    Eigen::ColPivHouseholderQR<Eigen::MatrixXd> qr(A);
+    qr.setThreshold(1e-6);
+    if (qr.rank() < 3) {
+        return false;
+    }
+    Eigen::Vector3d coeffs = qr.solve(z);
     const double a = coeffs(0);
     const double b = coeffs(1);
     const double c = coeffs(2);
@@ -662,6 +673,8 @@ void TwistGait_Positional::estimate_terrain_plane(const Eigen::Matrix3d& R_hb, b
     _.terrain_roll   = alpha * raw_roll   + (1.0 - alpha) * _.terrain_roll;
     _.terrain_pitch  = alpha * raw_pitch  + (1.0 - alpha) * _.terrain_pitch;
     _.current_height = alpha * raw_height + (1.0 - alpha) * _.current_height;
+
+    return true;
 }
 
 std::vector<double> TwistGait_Positional::distribute_weight(

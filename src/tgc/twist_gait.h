@@ -55,7 +55,7 @@ class TwistGait {
         std::vector<int>         recovery_attempts;
         std::vector<bolt::SE3<>> T_recovery_target;
         bool                     z_limit_reached = false;
-    } _self;            
+    } _self;           
 
     template<typename = void, typename... Args>
     explicit TwistGait(Args&&... args) : _self{std::forward<Args>(args)...} {
@@ -83,7 +83,7 @@ public:
     inline size_t nLegs() const { return _self.T0.size(); }
 
     void reset();
-    void step(bolt::VecCRef<6> V, double delta, const std::vector<bool>& is_in_contact, const std::vector<bool>& is_loaded, const std::vector<bool>& at_z_limit);
+    void step(bolt::VecCRef<6> V, double delta, const std::vector<bool>& is_in_contact, const std::vector<bool>& is_loaded, const std::vector<bool>& at_z_limit, double dz_ref = 0.0);
 
     inline const std::vector<bolt::SE3<>>& T_tip() const {
         return _self.T_tip;

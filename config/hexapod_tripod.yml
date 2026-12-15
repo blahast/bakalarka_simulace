@@ -31,7 +31,7 @@ admittance:
     virtual_mass: 3.0
 
   swing:
-    virtual_stiffness: 300.0
+    virtual_stiffness: 500.0
     virtual_damping_ratio: 1.0
     virtual_mass: 3.0
 
@@ -62,9 +62,8 @@ admittance:
 
   height_control:
     enable: true
-    kp: 0.6
-    ki: 3.0
-    max_offset: 0.08
+    kp: 3.0
+    max_rate: 0.05 
 
 legs:
   - name: "0-0"

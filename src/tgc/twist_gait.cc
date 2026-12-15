@@ -3,6 +3,8 @@
 #include "bolt/base/iterator.h"
 #include "bolt/kinematics/screw.h"
 
+#include <algorithm>
+
 using namespace tgc;
 
 std::tuple<double, double, double> Tau_TauMax_Tau0(
@@ -141,7 +143,7 @@ void TwistGait::reset()
     _self.z_limit_reached = false;
 }
 
-void TwistGait::step(bolt::VecCRef<6> V, double delta, const std::vector<bool>& is_in_contact, const std::vector<bool>& is_loaded, const std::vector<bool>& at_z_limit)
+void TwistGait::step(bolt::VecCRef<6> V, double delta, const std::vector<bool>& is_in_contact, const std::vector<bool>& is_loaded, const std::vector<bool>& at_z_limit, double dz_ref)
 {
     // Handle transitions to stance -------------------------------------------
     if(_self.touchdown_driven) {
@@ -275,12 +277,11 @@ void TwistGait::step(bolt::VecCRef<6> V, double delta, const std::vector<bool>& 
         if(_self.phi[i].is_some()) {
             double& phi = _self.phi[i].get();
 
-            if(_self.is_recovering[i]) {
+        if(_self.is_recovering[i]) {
                 // Recovery swing
                 bolt::Vec<6> V_lift_rec = {0, 0, 0, 0, 0, _self.h_swing / _self.tau_swing};
                 bolt::SE3<> T_touchdown = bolt::se3_exp(_self.tau_swing * (_self.b.I(phi, 1.) * V_lift_rec)) * _self.T_tip[i];
-                bolt::Vec<6> V_err = bolt::SE3_Ad(_self.T_tip[i], bolt::SE3_log(T_touchdown.inverse() * _self.T_recovery_target[i])
-                );
+                bolt::Vec<6> V_err = bolt::SE3_Ad(_self.T_tip[i], bolt::SE3_log(T_touchdown.inverse() * _self.T_recovery_target[i]));
 
                 _self.V_tip[i] = _self.b(phi) * V_lift_rec + 2. * _self.c(phi) * V_err;
             } else {
@@ -302,10 +303,16 @@ void TwistGait::step(bolt::VecCRef<6> V, double delta, const std::vector<bool>& 
             if (!at_z_limit[i]) {
                 _self.V_tip[i](5) = -_self.search_vel;
             }
-        } else if (!halt && theta_remain > 0.) {
-            _self.V_tip[i] = -V;
         } else {
-            _self.V_tip[i].setZero();
+            // Stance: the tip moves against the body motion and follows the height rate
+            if (!halt && theta_remain > 0.) {
+                _self.V_tip[i] = -V;
+            } else {
+                _self.V_tip[i].setZero();
+            }
+            if (!halt) {
+                _self.V_tip[i](5) = dz_ref;
+            }
         }
     }
     // integrate state ---------------------------------------------------------
