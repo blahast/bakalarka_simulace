@@ -1,0 +1,98 @@
+robot:
+  mass: 4.8
+  xml: "mujoco/hexapod_pinocchio.xml"
+  leg_template:
+    names:
+      - "coxa"
+      - "femur"
+      - "tibia"
+    transforms:
+      - [0., 0., 0.,  0., 0., 0.]
+      - [7e-2, 0., 0.,  90., 0., 0.]
+      - [15e-2, 0., 0.,  0., 0., 0.]
+      - [18e-2, 0., 0.,  0., 0., 0.]
+    nominal: [0., 0., -90.0]
+    ws_radius: 0.09
+    z_min: -0.25
+    z_max: 0.0
+  legs:
+    - name: "0-0"
+      base: [15e-2, 10e-2, 0.,  0., 0., 55.]
+      offset: 0.0
+    - name: "1-0"
+      base: [0., 10e-2, 0.,  0., 0., 90.]
+      offset: 1.0
+    - name: "2-0"
+      base: [-15e-2, 10e-2, 0.,  0., 0., 125.]
+      offset: 2.0
+    - name: "0-1"
+      base: [-15e-2, -10e-2, 0.,  0., 0., 235.]
+      offset: 0.5
+    - name: "1-1"
+      base: [0., -10e-2, 0.,  0., 0., 270.]
+      offset: 2.5
+    - name: "2-1"
+      base: [15e-2, -10e-2, 0.,  0., 0., 305.]
+      offset: 1.5
+
+gait:
+  step_height: 0.08
+  stance: 2.0
+  swing: 1.0
+  search_vel: 0.08
+  touchdown_driven: true
+  stance_centering_gain: 0.25
+  swing_asymmetry: 0.4
+  vel_smoothing:
+      enable: true
+      q: 0.9
+      d: 0.5
+
+force_estimation:
+  touchdown_threshold: 1.0
+  joint_friction_deadband: 0.03
+  singular_threshold: 0.03
+  max_damping: 0.03
+
+terrain_estimator:
+  plane_ema: 0.1
+
+height_control:
+  enable: true
+  kp: 1.0
+  max_rate: 0.05
+
+admittance:
+  enable: true
+  ramp_time_load: 0.2
+  ramp_time_unload: 0.2
+  load_threshold_ratio: 0.7
+  max_leg_force_ratio: 0.5
+
+  stance:
+    stiffness: 300.0
+    damping_ratio: 2.5
+    mass: 0.5
+
+  swing:
+    stiffness: 500.0
+    damping_ratio: 2.5
+    mass: 0.5
+
+  weight_compensation:
+    enable: true
+    expected_force_multiplier: 1.0
+    alpha: 1e-4
+    beta: 10.0
+    com_compensation: true
+
+    tilt_control:
+      enable: true
+      kp: 30.0
+      ki: 2.0
+      kd: 3.0
+      max_torque: 5.0
+
+      terrain_adaptation:
+        enable: false
+        max_tilt_deg: 20.0
